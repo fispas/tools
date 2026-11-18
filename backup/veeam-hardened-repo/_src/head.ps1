@@ -36,7 +36,7 @@
     .\Initialize-VeeamHardenedRepo.ps1 -NoGui -ConfigPath D:\Profili\vrepo01.json -User Pacchetti,NTP,Initiator,Target,Multipath -Simulate
 
 .NOTES
-    Versione: 1.0.0
+    Versione: 1.1.0
     Repo:     fispas/tools (backup/veeam-hardened-repo)
     Richiede: client OpenSSH di Windows (ssh.exe, ssh-keygen.exe), PowerShell 5.1; sul server Ubuntu 22.04/24.04 con un utente amministratore (sudo)
 #>
@@ -51,7 +51,7 @@ param(
 $Tool = @{
     Name          = 'VeeamHardenedRepo'
     Title         = 'Veeam Hardened Repository: configurazione vrepo'
-    Version       = '1.0.0'
+    Version       = '1.1.0'
     ItemNoun      = 'passi'
     ItemTab       = 'Passi'
     StartLabel    = 'Esegui i passi'

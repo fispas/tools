@@ -1,6 +1,6 @@
 # veeam-hardened-repo — Configurazione della macchina vrepo (Veeam Hardened Repository su Ubuntu)
 
-Versione 1.0.0
+Versione 1.1.0
 
 Prepara un server Ubuntu appena installato come Linux Hardened Repository per Veeam Backup & Replication:
 iSCSI, multipath, LUN XFS, fstab, utente Veeam con sudo temporaneo e, dopo l'aggiunta in VBR, la blindatura.
@@ -53,9 +53,28 @@ ssh admin@vrepo01
 sudo bash /tmp/vrepo-setup.sh            # menu: 1 = configurazione guidata completa
 ```
 
-Il wizard chiede InitiatorName, portali, CHAP, NTP e profilo multipath. Mostra i target scoperti in una checklist e le LUN libere in un'altra.
-Per ogni LUN propone il nome e il punto di mount, poi chiede di scrivere `FORMATTA` come conferma. Alla fine crea l'utente e mostra i passi da fare in VBR.
+La configurazione guidata ha **6 passi numerati** (ora e pacchetti, initiator, login ai target, multipath, LUN, utente Veeam):
+- la schermata iniziale mostra lo stato attuale (cosa è già fatto) accanto ai passi;
+- ogni domanda spiega a cosa serve; i campi si presentano vuoti con il valore proposto indicato sotto, e Invio lo accetta;
+- un valore non valido viene richiesto di nuovo, senza interrompere il passo;
+- ogni passo termina con una riga di esito colorata (verde completato, giallo avvisi, rosso errori); se un passo non va a buon fine il wizard chiede se proseguire;
+- le LUN si scelgono da una checklist; per ciascuna si indicano nome e punto di mount, poi si conferma scrivendo `FORMATTA`;
+- alla fine compare il **riepilogo** nel terminale: esito dei passi, repository con dimensione/reflink/permessi, password generata e passi da fare in VBR, con il comando corretto per la blindatura. Il wizard propone anche di installare lo script come comando di sistema (`sudo vrepo-setup.sh`).
+
+Tasti: frecce per muoversi, Spazio per spuntare, Tab per i pulsanti, Invio per confermare, Esc per annullare. Le finestre sono dimensionate sul terminale, anche 80×24 come la console di vSphere.
 Le risposte (senza password) vengono salvate in `/etc/vrepo-setup/vrepo.conf` e riproposte al giro successivo.
+
+### Ora di sistema senza Internet
+L'immutabilità dipende dall'orologio. Se la vrepo è su una rete isolata, indica come NTP un server raggiungibile sulla stessa rete, ad esempio il server Veeam. Per abilitarlo come server NTP, sul server Windows da prompt amministratore:
+
+```cmd
+reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpServer /v Enabled /t REG_DWORD /d 1 /f
+w32tm /config /reliable:yes /update
+net stop w32time && net start w32time
+netsh advfirewall firewall add rule name="NTP Server" dir=in action=allow protocol=UDP localport=123
+```
+
+Se l'orologio non si sincronizza, il passo lo segnala in giallo con queste stesse indicazioni.
 
 Comandi singoli, con `--dry-run` per la simulazione:
 
@@ -133,6 +152,15 @@ Senza GUI, i passi si scelgono con `-User`:
 - Test dello script senza storage reale: `VREPO_TEST_LOOP=1` include i loop device tra i dischi utilizzabili. Per esempio con `truncate -s 1G lun.img; losetup -f --show lun.img`.
 
 ## Changelog
+- **1.1.0** — wizard sul server più chiaro (prova sul campo):
+  - 6 passi numerati, schermata iniziale con lo stato attuale, esito colorato a fine passo, riepilogo finale nel terminale con password e passi VBR
+  - tema colori, pulsanti in italiano (Avanti/Annulla/Si/No), finestre dimensionate sul terminale; le finestre brevi si chiudono con Invio
+  - campi vuoti con valore proposto (prima il testo digitato si accodava a quello precompilato); valori non validi richiesti di nuovo
+  - i tasti premuti durante un passo non confermano più la schermata successiva
+  - multipath proposto in automatico con due o più indirizzi del NAS
+  - in simulazione niente più messaggi "creato/impostato" per azioni non eseguite
+  - il comando suggerito per la blindatura usa il percorso reale dello script; proposta di installarlo in `/usr/local/sbin`
+  - NTP: attesa della sincronizzazione e istruzioni per usare un NTP interno (es. server Veeam) se la vrepo non ha Internet
 - **1.0.0** — prima versione:
   - `vrepo-setup.sh`: wizard a menu e comandi, simulazione, iSCSI, multipath con alias, LUN XFS con mount protetto, utente, blindatura, riapertura, disconnessione, stato
   - GUI con analisi del server, passi selezionabili, accesso via chiave e regola sudo dedicata

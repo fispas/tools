@@ -23,7 +23,7 @@ Regole complete in [CLAUDE.md](CLAUDE.md). Per un nuovo tool si parte da [`_temp
 ### Backup — [`backup/`](backup/)
 | Tool | Descrizione | Versione |
 |---|---|---|
-| [veeam-hardened-repo](backup/veeam-hardened-repo/) | Prepara il server Ubuntu "vrepo" per un Veeam Hardened Repository: iSCSI, multipath con alias, LUN XFS reflink con fstab e mount protetto, utente con sudo temporaneo e blindatura. Funziona da GUI Windows via SSH (analisi, passi, simulazione) oppure con il wizard `vrepo-setup.sh` direttamente sul server | 1.0.0 |
+| [veeam-hardened-repo](backup/veeam-hardened-repo/) | Prepara il server Ubuntu "vrepo" per un Veeam Hardened Repository: iSCSI, multipath con alias, LUN XFS reflink con fstab e mount protetto, utente con sudo temporaneo e blindatura. Funziona da GUI Windows via SSH (analisi, passi, simulazione) oppure con il wizard `vrepo-setup.sh` direttamente sul server | 1.1.0 |
 
 ### Windows — [`windows/`](windows/)
 | Tool | Descrizione | Versione |

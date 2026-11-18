@@ -16,8 +16,7 @@ set -o pipefail
 umask 022
 export LC_ALL=C.UTF-8 2>/dev/null || export LC_ALL=C
 
-VERSION="1.0.0"
-BT="Veeam Hardened Repository - vrepo-setup $VERSION"
+VERSION="1.1.0"
 STATE_DIR=/etc/vrepo-setup
 STATE_REPOS=$STATE_DIR/repos          # nome|wwid|uuid|mount
 STATE_ALIASES=$STATE_DIR/aliases      # wwid|alias multipath
@@ -41,6 +40,9 @@ OPT_MOUNT=""
 OPT_TARGET=""
 WARNINGS=0
 ERRORS=0
+GEN_PASSWORD=""
+WZ=""
+SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
 
 # ------------------------------------------------------------- configurazione
 CONFIG_KEYS="INITIATOR_NAME ISCSI_PORTALS ISCSI_PORT ISCSI_TARGETS ONLY_LISTED_PORTALS CHAP_USER CHAP_PASSWORD
@@ -95,6 +97,7 @@ err()  { _log ERR "$*"; }
 step() { _log STEP "$*"; }
 sim()  { _log SIM "$*"; }
 die()  { err "$*"; exit 1; }
+done_ok() { (( DRY_RUN )) || ok "$*"; }   # conferma solo se l'azione e' avvenuta davvero
 
 # comando che modifica il sistema: simulato con --dry-run, output nel log
 run() {
@@ -134,7 +137,12 @@ show() {
     "$@" 2>&1 | while IFS= read -r l; do _log INFO "  $l"; done
 }
 
-pause() { (( INTERACTIVE )) && { echo; read -r -p "Premi Invio per continuare..." _; }; return 0; }
+# scarta i tasti premuti mentre un passo era in corso (non devono confermare la schermata dopo)
+flush_input() { local _k; while read -r -t 0.05 -n 256 _k 2>/dev/null; do :; done; return 0; }
+pause() { (( INTERACTIVE )) && { flush_input; echo; read -r -p "  Premi Invio per continuare... " _; }; return 0; }
+
+# comando da suggerire all'operatore (installato o percorso attuale)
+cmd_name() { if [[ -x $INSTALL_PATH ]]; then printf 'sudo vrepo-setup.sh'; else printf 'sudo bash %s' "$SELF"; fi; }
 
 # ------------------------------------------------------------------- utilita'
 is_yes() { [[ ${1,,} =~ ^(yes|y|si|s|true|1|on)$ ]]; }
@@ -253,16 +261,97 @@ ensure_pkgs() {
     info "Installo: ${missing[*]}"
     run env DEBIAN_FRONTEND=noninteractive apt-get update -q || warn "apt-get update non riuscito: provo comunque l'installazione"
     run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}" || { err "Installazione di ${missing[*]} non riuscita"; return 1; }
-    ok "Installati: ${missing[*]}"
+    done_ok "Installati: ${missing[*]}"
 }
 
-# ------------------------------------------------------------------- whiptail
-wt()    { whiptail --backtitle "$BT" "$@" 3>&1 1>&2 2>&3; }
-ask()   { wt --title "$1" --inputbox "$2" 14 78 "$3"; }
-askpw() { wt --title "$1" --passwordbox "$2" 12 78; }
-yesno() { whiptail --backtitle "$BT" --title "$1" --yesno "$2" 18 78; }
-noyes() { whiptail --backtitle "$BT" --title "$1" --defaultno --yesno "$2" 18 78; }
-msg()   { whiptail --backtitle "$BT" --title "$1" --scrolltext --msgbox "$2" 22 78; }
+# ------------------------------------------------------------------- interfaccia
+# tema whiptail (newt): finestre chiare su sfondo blu, selezione evidenziata
+WT_THEME='root=white,blue border=blue,lightgray window=black,lightgray shadow=black,black
+title=blue,lightgray button=white,blue actbutton=white,red compactbutton=black,lightgray
+checkbox=black,lightgray actcheckbox=white,blue entry=black,white disentry=gray,lightgray
+label=black,lightgray listbox=black,lightgray actlistbox=white,blue sellistbox=black,lightgray
+actsellistbox=white,blue textbox=black,lightgray acttextbox=black,lightgray
+emptyscale=,gray fullscale=,blue helpline=white,blue roottext=white,blue'
+KEYS="Spazio=spunta  Tab=pulsanti  Invio=conferma  Esc=annulla"
+
+wt_size() {
+    local l c
+    l=$(tput lines 2>/dev/null || echo 24); c=$(tput cols 2>/dev/null || echo 80)
+    WT_H=$((l - 4)); WT_W=$((c - 6))
+    (( WT_W > 100 )) && WT_W=100; (( WT_W < 60 )) && WT_W=60
+    (( WT_H > 32 )) && WT_H=32; (( WT_H < 16 )) && WT_H=16
+}
+wt_bt() { printf 'vrepo-setup %s%s  |  %s' "$VERSION" "$( ((DRY_RUN)) && echo ' [SIMULAZIONE]')" "$KEYS"; }
+wt()    { wt_size; flush_input; whiptail --backtitle "$(wt_bt)" --ok-button "Avanti" --cancel-button "Annulla" "$@" 3>&1 1>&2 2>&3; }
+# campo di testo vuoto: Invio senza scrivere = valore proposto; con "vuoto_ok" il trattino svuota
+ask() {
+    local t=$2 v
+    if [[ -n ${3:-} ]]; then
+        t+="\n\nInvio senza scrivere = $3"
+        [[ ${4:-} == vuoto_ok ]] && t+="   (scrivi - per lasciarlo vuoto)"
+    fi
+    v=$(wt --title "$1" --inputbox "$t" 16 "$WT_W" "") || return 1
+    [[ -z $v ]] && v=${3:-}
+    [[ $v == - && ${4:-} == vuoto_ok ]] && v=""
+    printf '%s' "$(trim "$v")"
+}
+askpw() { wt --title "$1" --passwordbox "$2" 12 "$WT_W"; }
+box_h() { local n; n=$(printf '%b\n' "$1" | fold -s -w $((WT_W - 6)) | wc -l); n=$((n + 7)); (( n < 9 )) && n=9; (( n > WT_H )) && n=$WT_H; printf '%s' "$n"; }
+yesno() { wt_size; flush_input; whiptail --backtitle "$(wt_bt)" --title "$1" --yes-button "Si" --no-button "No" --yesno "$2" "$(box_h "$2")" "$WT_W"; }
+noyes() { wt_size; flush_input; whiptail --backtitle "$(wt_bt)" --title "$1" --yes-button "Si" --no-button "No" --defaultno --yesno "$2" "$(box_h "$2")" "$WT_W"; }
+# finestra informativa: alta quanto il testo, scorrevole solo se non ci sta
+msg() {
+    wt_size; flush_input
+    local n h
+    n=$(printf '%b\n' "$2" | fold -s -w $((WT_W - 6)) | wc -l)
+    h=$((n + 7)); (( h < 9 )) && h=9
+    if (( h > WT_H )); then whiptail --backtitle "$(wt_bt)" --title "$1 (frecce per scorrere, Tab e Invio per chiudere)" --ok-button "OK" --scrolltext --msgbox "$2" "$WT_H" "$WT_W"
+    else whiptail --backtitle "$(wt_bt)" --title "$1" --ok-button "OK" --msgbox "$2" "$h" "$WT_W"; fi
+}
+
+# barra di titolo nel terminale
+banner() {
+    local c w
+    c=$(tput cols 2>/dev/null || echo 80); w=$((c > 100 ? 100 : c))
+    if [[ -t 1 ]] && (( ! GUI )); then
+        printf '\n\e[1;97;44m%-*s\e[0m\n' "$w" "  $1$( ((DRY_RUN)) && echo '   [SIMULAZIONE]')"
+        [[ -n ${2:-} ]] && printf '\e[2m  %s\e[0m\n' "$2"
+        echo
+    else
+        printf '\n== %s ==\n\n' "$1"
+    fi
+}
+# riga di esito colorata a tutta larghezza
+outcome() {
+    local lvl=$1 c w
+    shift
+    c=$(tput cols 2>/dev/null || echo 80); w=$((c > 100 ? 100 : c))
+    if [[ -t 1 ]] && (( ! GUI )); then
+        case $lvl in OK) printf '\e[1;97;42m' ;; WARN) printf '\e[1;30;43m' ;; ERR) printf '\e[1;97;41m' ;; *) printf '\e[1;97;45m' ;; esac
+        printf '%-*s\e[0m\n' "$w" "  $*"
+    else printf '>> %s\n' "$*"; fi
+}
+# esegue un passo con titolo, contatori e riga di esito; nel wizard aspetta Invio
+run_step() {
+    local title=$1 w0=$WARNINGS e0=$ERRORS rc w e
+    shift
+    (( INTERACTIVE )) && clear
+    banner "$title" "${STEP_DESC:-}"
+    STEP_DESC=""
+    "$@"; rc=$?
+    w=$((WARNINGS - w0)); e=$((ERRORS - e0))
+    (( e > 0 )) && rc=1
+    echo
+    if (( rc == 0 )); then
+        if (( w > 0 )); then outcome WARN "$title: completato con $w avvisi (righe gialle)"; LAST_RESULT="avvisi"
+        else outcome OK "$title: completato"; LAST_RESULT="ok"; fi
+    else
+        outcome ERR "$title: NON completato ($e errori, righe rosse)"; LAST_RESULT="errore"
+    fi
+    (( DRY_RUN )) && outcome SIM "Simulazione: nessuna modifica eseguita"
+    pause
+    return $rc
+}
 
 # ------------------------------------------------------------------- stato
 state_lookup()      { [[ -f $STATE_REPOS ]] && awk -F'|' -v c="$1" -v v="$2" '$c==v{print; exit}' "$STATE_REPOS"; return 0; }
@@ -382,6 +471,14 @@ lun_label() { # testo leggibile per elenchi e checklist
     IFS='|' read -r d k w sz mo p t st fs mnt nm <<<"$1"
     printf '%-22s %8s  %s perc.  %-6s %s' "$d" "$(hsize "$sz")" "$p" "$t" "${mo:0:20}"
     case $st in in_uso) if [[ $mnt != - ]]; then printf '  [IN USO: montato su %s]' "$mnt"; else printf '  [IN USO: %s]' "$fs"; fi ;; configurato) printf '  [repo %s]' "$nm" ;; esac
+}
+
+lun_short() { # riga compatta per le checklist: dimensione, percorsi, modello, stato
+    local d k w sz mo p t st fs mnt nm out
+    IFS='|' read -r d k w sz mo p t st fs mnt nm <<<"$1"
+    out=$(printf '%7s  %s perc.  %s' "$(hsize "$sz")" "$p" "${mo:0:18}")
+    case $st in in_uso) out+="  [IN USO]" ;; configurato) out+="  [repo $nm]" ;; esac
+    printf '%s' "${out:0:$2}"
 }
 
 configured_name_for() { # nome dalla mappa LUN_NAMES (wwid=nome o kname=nome)
@@ -528,7 +625,7 @@ apply_repo_perms() {
         if (( DRY_RUN )); then sim "chown $u:$u $mp; chmod 700 $mp"; else info "Utente $u non ancora creato: i permessi su $mp vengono applicati nel passo Utente"; fi
         return 0
     fi
-    run chown "$u:$u" "$mp" && run chmod 700 "$mp" && ok "Permessi su $mp: $u, 700"
+    run chown "$u:$u" "$mp" && run chmod 700 "$mp" && done_ok "Permessi su $mp: $u, 700"
 }
 
 protect_mountpoint() {
@@ -545,16 +642,17 @@ veeam_hint() {
     mps=$(repo_mounts | tr '\n' ' ')
     ips=$(hostname -I 2>/dev/null | xargs)
     cat <<EOF
-Prossimi passi in Veeam Backup & Replication:
+In Veeam Backup & Replication:
  1. Backup Infrastructure > Managed Servers > Add Server > Linux
-    host: $(hostname) (${ips:-IP del server})
-    credenziali: "Single-use credentials for hardened repository",
-    utente $CFG_VEEAM_USER con la sua password (elevazione con sudo)
+    host: ${ips:-IP del server}
+    freccia accanto ad Add > "Single-use credentials for hardened repository"
+    utente $CFG_VEEAM_USER e la sua password, "Elevate account privileges
+    automatically" attivo, "Add account to the sudoers file" disattivo
  2. Backup Repositories > Add > Direct attached storage > Linux (Hardened Repository)
-    percorso: ${mps:-<punto di mount della LUN>}
-    "Use fast cloning on XFS volumes" e immutabilita' (giorni)
- 3. Poi sul server:  sudo $INSTALL_PATH lockdown
-    (toglie il sudo all'utente Veeam, blocca la password, disattiva SSH)
+    server $(hostname), Populate, percorso: ${mps:-<punto di mount della LUN>}
+    "Use fast cloning on XFS volumes" e giorni di immutabilita'
+ 3. Dopo l'aggiunta, dalla CONSOLE del server (SSH verra' spento):
+    $(cmd_name) lockdown
 EOF
 }
 
@@ -571,7 +669,7 @@ step_ntp() {
     step "Ora di sistema (l'immutabilita' dipende da un orologio corretto)"
     local servers synced
     servers=$(norm_list "$CFG_NTP_SERVERS")
-    if [[ -n $CFG_TIMEZONE ]]; then run timedatectl set-timezone "$CFG_TIMEZONE" && ok "Fuso orario: $CFG_TIMEZONE"; fi
+    if [[ -n $CFG_TIMEZONE ]]; then run timedatectl set-timezone "$CFG_TIMEZONE" && done_ok "Fuso orario: $CFG_TIMEZONE"; fi
     if [[ -n $servers ]]; then
         if systemctl is-active -q chrony 2>/dev/null; then
             warn "chrony attivo: i server NTP vanno configurati in /etc/chrony/chrony.conf (non modifico)"
@@ -582,10 +680,22 @@ NTP=$servers" && run systemctl restart systemd-timesyncd
     fi
     run timedatectl set-ntp true
     (( DRY_RUN )) && return 0
-    sleep 2
-    synced=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+    local i
+    info "Attendo la sincronizzazione (max 20 secondi)..."
+    for i in $(seq 1 10); do
+        synced=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+        [[ $synced == yes ]] && break
+        sleep 2
+    done
     if [[ $synced == yes ]]; then ok "Orologio sincronizzato: $(date '+%F %T %Z')"
-    else warn "Orologio non ancora sincronizzato via NTP ($(date '+%F %T %Z')): verificare che il server raggiunga un NTP"; fi
+    else
+        warn "Orologio NON sincronizzato ($(date '+%F %T %Z')): l'immutabilita' dipende dall'ora corretta"
+        info "Senza Internet indicare un NTP interno raggiungibile, ad esempio il server Veeam."
+        info "Per abilitarlo come server NTP, sul server Windows (prompt amministratore):"
+        info "  reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders\\NtpServer /v Enabled /t REG_DWORD /d 1 /f"
+        info "  w32tm /config /reliable:yes /update  e  net stop w32time && net start w32time"
+        info "  firewall: consentire UDP 123 in ingresso. Poi rieseguire questo passo."
+    fi
 }
 
 step_initiator() {
@@ -795,15 +905,17 @@ step_user() {
     local u=$CFG_VEEAM_USER pw=$CFG_VEEAM_PASSWORD gen=0 created=0 mp
     valid_user "$u" || { err "Nome utente non valido: $u"; return 1; }
     if id "$u" >/dev/null 2>&1; then info "Utente $u esistente"
-    else run useradd -m -s /bin/bash "$u" || return 1; created=1; ok "Utente $u creato"; fi
+    else run useradd -m -s /bin/bash "$u" || return 1; created=1; done_ok "Utente $u creato"; fi
     if [[ -z $pw ]] && { (( created )) || ! user_has_password "$u"; }; then pw=$(gen_password); gen=1; fi
+    GEN_PASSWORD=""
     if [[ -n $pw ]]; then
         if (( DRY_RUN )); then sim "Imposterei la password di $u"
         else printf '%s:%s\n' "$u" "$pw" | chpasswd || { err "Password di $u non impostata"; return 1; }; passwd -u "$u" >/dev/null 2>&1; ok "Password di $u impostata"; fi
     else info "Password di $u invariata"; fi
-    run usermod -aG sudo "$u" && ok "$u nel gruppo sudo (temporaneo: lo toglie la blindatura)"
+    run usermod -aG sudo "$u" && done_ok "$u nel gruppo sudo (temporaneo: lo toglie la blindatura)"
     while read -r mp; do [[ -n $mp && -d $mp ]] && apply_repo_perms "$mp"; done < <(repo_mounts)
     if (( gen && ! DRY_RUN )); then
+        GEN_PASSWORD=$pw
         ok "PASSWORD GENERATA per $u: $pw"
         info "Serve solo per aggiungere il server in VBR (credenziali single-use); la blindatura la blocca."
     fi
@@ -821,14 +933,14 @@ step_lockdown() {
         else err "Componenti Veeam non trovati: aggiungere prima il server in VBR (o LOCKDOWN_FORCE=yes)"; return 1; fi
     else ok "Componenti Veeam presenti"; fi
     if id "$u" >/dev/null 2>&1; then
-        if user_in_sudo "$u"; then run gpasswd -d "$u" sudo && ok "$u rimosso dal gruppo sudo"; else info "$u non e' nel gruppo sudo"; fi
+        if user_in_sudo "$u"; then run gpasswd -d "$u" sudo && done_ok "$u rimosso dal gruppo sudo"; else info "$u non e' nel gruppo sudo"; fi
         if (( ! DRY_RUN )) && sudo -l -U "$u" 2>/dev/null | grep -q 'may run'; then warn "$u ha ancora regole sudo (controllare /etc/sudoers e /etc/sudoers.d)"; fi
-        if is_yes "$CFG_LOCK_VEEAM_PASSWORD"; then run passwd -l "$u" && ok "Password di $u bloccata (Veeam usa i certificati, non la password)"; fi
+        if is_yes "$CFG_LOCK_VEEAM_PASSWORD"; then run passwd -l "$u" && done_ok "Password di $u bloccata (Veeam usa i certificati, non la password)"; fi
     else warn "Utente $u non trovato"; fi
-    if [[ -f $SUDOERS_FILE ]]; then run rm -f "$SUDOERS_FILE" && ok "Rimossa la regola sudo del tool ($SUDOERS_FILE)"; fi
+    if [[ -f $SUDOERS_FILE ]]; then run rm -f "$SUDOERS_FILE" && done_ok "Rimossa la regola sudo del tool ($SUDOERS_FILE)"; fi
     for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
         [[ -f $f ]] && grep -q " $KEY_COMMENT\$" "$f" || continue
-        run sed -i "/ $KEY_COMMENT\$/d" "$f" && ok "Rimossa la chiave SSH del tool da $f"
+        run sed -i "/ $KEY_COMMENT\$/d" "$f" && done_ok "Rimossa la chiave SSH del tool da $f"
     done
     if is_yes "$CFG_SSH_DISABLE"; then
         ok "Disattivo SSH (riattivabile solo da console: sudo $INSTALL_PATH unlock)"
@@ -885,8 +997,8 @@ step_remove_targets() {
             done
         done
         if [[ -n $(trim "$mnts") ]]; then err "$iqn ha dischi montati ($mnts): smontarli e togliere le righe da /etc/fstab prima"; rc=1; continue; fi
-        run iscsiadm -m node -T "$iqn" -p "$portal" -u && ok "Logout: $iqn @ $portal"
-        run iscsiadm -m node -T "$iqn" -p "$portal" -o delete && ok "Nodo eliminato: $iqn @ $portal"
+        run iscsiadm -m node -T "$iqn" -p "$portal" -u && done_ok "Logout: $iqn @ $portal"
+        run iscsiadm -m node -T "$iqn" -p "$portal" -o delete && done_ok "Nodo eliminato: $iqn @ $portal"
         if is_yes "$CFG_REMOVE_DISCOVERY"; then run_quiet iscsiadm -m discoverydb -t sendtargets -p "$portal" -o delete && info "Discovery eliminata: $portal"; fi
     done
     return $rc
@@ -983,152 +1095,300 @@ step_prepare() {
 }
 
 # ============================================================================ WIZARD
+portal_count() { wc -w <<<"$(norm_list "$CFG_ISCSI_PORTALS")"; }
+
+# stato attuale in breve, per la schermata iniziale: righe "[x] voce"
+state_lines() {
+    local pki=1 p sy sc mp rp us
+    for p in open-iscsi xfsprogs parted; do pkg_installed "$p" || pki=0; done
+    sy=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+    sc=$(session_count)
+    mp=$(multipath -l 2>/dev/null | grep -c 'dm-')
+    rp=0; [[ -s $STATE_REPOS ]] && rp=$(wc -l <"$STATE_REPOS")
+    us=0; id "$CFG_VEEAM_USER" >/dev/null 2>&1 && us=1
+    printf '%s Pacchetti\n' "$( ((pki)) && echo '[x]' || echo '[ ]')"
+    printf '%s Ora sincronizzata\n' "$([[ $sy == yes ]] && echo '[x]' || echo '[ ]')"
+    printf '%s Sessioni iSCSI: %s\n' "$( ((sc > 0)) && echo '[x]' || echo '[ ]')" "$sc"
+    printf '%s Multipath: %s\n' "$( ((mp > 0)) && echo '[x]' || echo '[ ]')" "$mp"
+    printf '%s Repository: %s\n' "$( ((rp > 0)) && echo '[x]' || echo '[ ]')" "$rp"
+    printf '%s Utente %s\n' "$( ((us)) && echo '[x]' || echo '[ ]')" "$CFG_VEEAM_USER"
+}
+state_overview() {
+    local steps=("1. Ora di sistema e pacchetti" "2. Initiator iSCSI" "3. Login ai target del NAS" "4. Multipath" "5. LUN e repository" "6. Utente Veeam")
+    local i=0 l
+    printf '%-26s %s\n' "Stato attuale:" "Passi della procedura:"
+    while IFS= read -r l; do printf '%-26s %s\n' "$l" "${steps[i]}"; i=$((i + 1)); done < <(state_lines)
+}
+
 wizard_network() {
     local cur v
     cur=$(sed -n 's/^InitiatorName=//p' /etc/iscsi/initiatorname.iscsi 2>/dev/null)
-    v=$(ask "Initiator iSCSI" "InitiatorName di questo server (va autorizzato sul NAS/target).\nLasciare quello proposto per non cambiarlo." "${CFG_INITIATOR_NAME:-$cur}") || return 1
+    v=$(ask "${WZ}Initiator iSCSI" "Nome iSCSI di questo server: va autorizzato sul NAS (criteri di accesso / ACL del target).\n\nLascia quello proposto, salvo esigenze particolari." "${CFG_INITIATOR_NAME:-$cur}") || return 1
     [[ $v == "$cur" ]] && v=""
     CFG_INITIATOR_NAME=$v
-    v=$(ask "Portali iSCSI" "IP del target separati da spazio.\nCon multipath: un IP per ogni percorso (es. 10.10.1.10 10.10.2.10)." "$CFG_ISCSI_PORTALS") || return 1
-    CFG_ISCSI_PORTALS=$(norm_list "$v")
-    v=$(ask "Porta iSCSI" "Porta TCP del target" "$CFG_ISCSI_PORT") || return 1
+    local p bad
+    while :; do
+        v=$(ask "${WZ}Indirizzi del NAS" "IP iSCSI del NAS, separati da spazio.\n\nUn IP per ogni percorso: con due o piu' IP il multipath si attiva da solo.\nEsempio: 192.168.40.111 192.168.40.112" "$CFG_ISCSI_PORTALS") || return 1
+        v=$(norm_list "$v"); bad=""
+        for p in $v; do valid_host "$p" || bad+=" $p"; done
+        if [[ -z $v ]]; then msg "${WZ}Indirizzi del NAS" "Serve almeno un indirizzo IP del NAS."
+        elif [[ -n $bad ]]; then msg "${WZ}Indirizzi del NAS" "Indirizzi non validi:$bad"
+        else break; fi
+    done
+    CFG_ISCSI_PORTALS=$v
+    while :; do
+        v=$(ask "${WZ}Porta iSCSI" "Porta TCP del servizio iSCSI (quasi sempre 3260)." "${CFG_ISCSI_PORT:-3260}") || return 1
+        [[ $v =~ ^[0-9]{1,5}$ ]] && break
+        msg "Porta non valida" "\"$v\" non e' un numero di porta."
+    done
     CFG_ISCSI_PORT=$v
-    v=$(ask "Target" "IQN da usare, anche con * (es. iqn.2004-04.com.qnap:*veeam*).\nVuoto = scelgo dall'elenco scoperto." "$CFG_ISCSI_TARGETS") || return 1
+    v=$(ask "${WZ}Target" "Vuoto (consigliato): scegli dall'elenco dei target trovati.\n\nIn alternativa IQN del target, anche con * (es. iqn.2004-04.com.qnap:*veeam*)." "$CFG_ISCSI_TARGETS" vuoto_ok) || return 1
     CFG_ISCSI_TARGETS=$v
-    if noyes "CHAP" "Il target richiede autenticazione CHAP?"; then
-        CFG_CHAP_USER=$(ask "CHAP" "Utente CHAP" "$CFG_CHAP_USER") || return 1
-        CFG_CHAP_PASSWORD=$(askpw "CHAP" "Password CHAP (12-16 caratteri su QNAP)") || return 1
+    if noyes "${WZ}Autenticazione CHAP" "Il target sul NAS richiede autenticazione CHAP?\n\nSu una rete di backup isolata di solito no."; then
+        CFG_CHAP_USER=$(ask "${WZ}CHAP" "Utente CHAP" "$CFG_CHAP_USER") || return 1
+        CFG_CHAP_PASSWORD=$(askpw "${WZ}CHAP" "Password CHAP (12-16 caratteri su QNAP)") || return 1
     else CFG_CHAP_USER=""; CFG_CHAP_PASSWORD=""; fi
-    validate_config || { msg "Errore" "Valori non validi: vedere i messaggi nel terminale."; return 1; }
+    validate_config || { msg "Errore" "Valori non validi: vedi i messaggi nel terminale."; return 1; }
 }
 
 wizard_ntp() {
-    local v
-    v=$(ask "Ora di sistema" "Server NTP separati da spazio (vuoto = predefiniti di Ubuntu).\nCon l'immutabilita' l'orologio corretto e' essenziale." "$CFG_NTP_SERVERS") || return 1
-    CFG_NTP_SERVERS=$v
-    v=$(ask "Fuso orario" "Fuso orario (vuoto = non cambiare). Attuale: $(timedatectl show -p Timezone --value 2>/dev/null)" "$CFG_TIMEZONE") || return 1
+    local v tz
+    v=$(ask "${WZ}Ora di sistema" "Server NTP, separati da spazio.\n\nL'immutabilita' dei backup dipende da un orologio corretto. Se questo server non esce su Internet, indica un NTP interno raggiungibile (es. il server Veeam, abilitato come server NTP).\n\nVuoto = server predefiniti di Ubuntu (serve Internet)." "$CFG_NTP_SERVERS" vuoto_ok) || return 1
+    CFG_NTP_SERVERS=$(norm_list "$v")
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null)
+    v=$(ask "${WZ}Fuso orario" "Fuso orario del server (es. Europe/Rome).\nAttuale: ${tz:-?}" "${CFG_TIMEZONE:-$tz}") || return 1
+    [[ $v == "$tz" ]] && v=""
     CFG_TIMEZONE=$v
 }
 
 wizard_multipath() {
-    local n ch def=no
-    n=$(detect_multi_paths)
-    (( n > 0 )) && def=qnap
-    ch=$(wt --title "Multipath" --default-item "$def" --menu "LUN viste su piu' percorsi: $n\nScegli la configurazione:" 16 78 4 \
+    local n np ch def=no
+    n=$(detect_multi_paths); np=$(portal_count)
+    (( n > 0 || np > 1 )) && def=qnap
+    ch=$(wt --title "${WZ}Multipath" --default-item "$def" --menu "Indirizzi del NAS: $np   -   LUN viste su piu' percorsi: $n\n\nCon due o piu' indirizzi serve il multipath (consigliato il profilo QNAP per i NAS QNAP)." 15 "$WT_W" 3 \
         qnap "Profilo QNAP (round-robin, multibus, alua)" \
         generic "Profilo generico (impostazioni di default)" \
-        no "Nessun multipath") || return 1
+        no "Nessun multipath (un solo percorso)") || return 1
     if [[ $ch == no ]]; then CFG_MULTIPATH=no; else CFG_MULTIPATH=yes; CFG_MULTIPATH_PROFILE=$ch; fi
     if [[ $CFG_MULTIPATH == yes ]]; then
-        if yesno "Alias" "Dare alle LUN multipath il nome del repository (/dev/mapper/<nome>) invece di mpatha, mpathb...?"; then CFG_MULTIPATH_ALIAS=yes; else CFG_MULTIPATH_ALIAS=no; fi
+        if yesno "${WZ}Nomi dei dispositivi" "Chiamare i dispositivi multipath con il nome del repository\n(/dev/mapper/LUN_BCK01 invece di mpatha, mpathb...)?\n\nConsigliato: si capisce subito quale LUN e' quale."; then CFG_MULTIPATH_ALIAS=yes; else CFG_MULTIPATH_ALIAS=no; fi
     fi
 }
 
-wizard_luns() {
+# scelta delle LUN: riempie WL_DEVS, WL_NAMES, WL_MPS, WL_FORCE
+wizard_luns_select() {
+    WL_DEVS=(); WL_NAMES=(); WL_MPS=(); WL_FORCE=()
     scan_luns
-    if (( ${#LUNS[@]} == 0 )); then msg "LUN" "Nessun disco utilizzabile trovato (dischi di sistema esclusi).\nControllare login iSCSI e multipath."; return 1; fi
-    local args=() r d k w st sel names=() mps=() devs=() force=() n m plan="" i v
+    if (( ${#LUNS[@]} == 0 )); then
+        if (( DRY_RUN )); then msg "${WZ}LUN" "In simulazione il login ai target non avviene, quindi le LUN del NAS non sono visibili.\n\nE' normale: nel giro reale qui compaiono i dischi da preparare."
+        else msg "${WZ}LUN" "Nessun disco utilizzabile trovato (i dischi di sistema sono esclusi).\n\nControlla: login ai target (passo Target), criteri di accesso sul NAS (InitiatorName), multipath."; fi
+        return 0
+    fi
+    local args=() r d k w st sel n m plan="" v cnt=0
+    wt_size
     for r in "${LUNS[@]}"; do
         IFS='|' read -r d k w _ _ _ _ st _ <<<"$r"
         [[ $st == configurato ]] && continue
-        args+=("$d" "$(lun_label "$r" | cut -c24-)" "$([[ $st == libero ]] && echo ON || echo OFF)")
+        args+=("$d" "$(lun_short "$r" $((WT_W - 34)))" "$([[ $st == libero ]] && echo ON || echo OFF)")
+        cnt=$((cnt + 1))
     done
-    (( ${#args[@]} )) || { msg "LUN" "Tutti i dischi sono gia' configurati come repository."; return 0; }
-    sel=$(wt --title "LUN da preparare" --separate-output --checklist "Le LUN selezionate verranno PARTIZIONATE e FORMATTATE in XFS.\nQuelle IN USO contengono dati." 22 100 12 "${args[@]}") || return 1
-    [[ -n $sel ]] || return 0
-    v=$(ask "Punti di mount" "Cartella base dei punti di mount" "$CFG_MOUNT_BASE") || return 1
-    CFG_MOUNT_BASE=$v
+    (( cnt )) || { msg "${WZ}LUN" "Tutti i dischi sono gia' configurati come repository."; return 0; }
+    while :; do
+        sel=$(wt --title "${WZ}LUN da preparare" --separate-output --checklist "Spunta i dischi da usare come repository (Spazio per spuntare, poi Tab e Invio).\nVerranno PARTIZIONATI e FORMATTATI in XFS. Quelli [IN USO] contengono dati." "$WT_H" "$WT_W" $((cnt < 10 ? cnt : 10)) "${args[@]}") || return 1
+        [[ -n $sel ]] && break
+        noyes "${WZ}Nessun disco scelto" "Non hai spuntato nessun disco (si spunta con la barra Spazio).\n\nSaltare la preparazione delle LUN?" && return 0
+    done
     RESERVED_NAMES=""
     while IFS= read -r d; do
         [[ -n $d ]] || continue
         r=$(find_lun "$d"); IFS='|' read -r d k w _ _ _ _ st _ <<<"$r"
         n=$(configured_name_for "$w" "$k") || n=$(suggest_name)
-        n=$(ask "Nome LUN" "$(lun_label "$r")\n\nNome del repository (etichetta XFS, alias multipath, cartella):" "$n") || return 1
-        valid_name "$n" || { msg "Errore" "Nome non valido: $n"; return 1; }
+        while :; do
+            v=$(ask "${WZ}Nome del repository" "Disco: $d  $(lun_short "$r" 60)\n\nNome del repository: diventa l'etichetta XFS, il nome del dispositivo multipath e la cartella di mount (lettere, numeri, . _ -)." "$n") || return 1
+            if ! valid_name "$v"; then msg "Nome non valido" "\"$v\": usa lettere, numeri, punto, trattino e trattino basso (max 32)."
+            elif [[ " $RESERVED_NAMES " == *" $v "* || -n $(state_lookup 1 "$v") ]]; then msg "Nome gia' usato" "\"$v\" e' gia' usato da un altro repository."
+            else n=$v; break; fi
+        done
         RESERVED_NAMES+=" $n"
-        m=$(ask "Punto di mount" "Punto di mount per $n" "$CFG_MOUNT_BASE/$n") || return 1
+        while :; do
+            m=$(ask "${WZ}Punto di mount" "Cartella in cui montare $n: e' il percorso da indicare in Veeam." "$CFG_MOUNT_BASE/$n") || return 1
+            valid_path "$m" && break
+            msg "Percorso non valido" "\"$m\": deve iniziare con / e contenere solo lettere, numeri, / . _ -"
+        done
         if [[ $st == in_uso ]]; then
-            noyes "ATTENZIONE" "$d contiene dati o partizioni.\n\n$(lun_label "$r")\n\nCancellare TUTTO il contenuto?" || continue
-            force+=("yes")
-        else force+=("no"); fi
-        devs+=("$d"); names+=("$n"); mps+=("$m")
-        plan+="$d -> $n su $m\n"
+            noyes "ATTENZIONE: dati presenti" "$d contiene dati o partizioni:\n\n$(lun_label "$r")\n\nCancellare TUTTO il contenuto?" || continue
+            WL_FORCE+=("yes")
+        else WL_FORCE+=("no"); fi
+        WL_DEVS+=("$d"); WL_NAMES+=("$n"); WL_MPS+=("$m")
+        plan+="  $d  ->  $n  su  $m\n"
     done <<<"$sel"
-    (( ${#devs[@]} )) || return 0
-    v=$(ask "Conferma" "Verranno cancellate e formattate:\n\n$plan\nScrivi FORMATTA per procedere:" "") || return 1
-    [[ $v == FORMATTA ]] || { msg "LUN" "Annullato: nessuna modifica."; return 1; }
-    clear
-    local savef=$CFG_FORCE_FORMAT
-    for i in "${!devs[@]}"; do
-        CFG_FORCE_FORMAT=${force[i]}
-        configure_lun "${devs[i]}" "${names[i]}" "${mps[i]}"
+    (( ${#WL_DEVS[@]} )) || return 0
+    v=$(ask "${WZ}Conferma formattazione" "Questi dischi verranno CANCELLATI e formattati:\n\n$plan\nScrivi FORMATTA (maiuscolo) per procedere:" "") || { WL_DEVS=(); return 1; }
+    if [[ $v != FORMATTA ]]; then WL_DEVS=(); msg "${WZ}LUN" "Annullato: nessuna modifica ai dischi."; return 1; fi
+    return 0
+}
+
+luns_apply() {
+    local i rc=0 savef=$CFG_FORCE_FORMAT
+    for i in "${!WL_DEVS[@]}"; do
+        CFG_FORCE_FORMAT=${WL_FORCE[i]}
+        configure_lun "${WL_DEVS[i]}" "${WL_NAMES[i]}" "${WL_MPS[i]}" || rc=1
+        echo
     done
     CFG_FORCE_FORMAT=$savef
-    pause
+    return $rc
+}
+
+wizard_luns() {
+    wizard_luns_select || return 1
+    (( ${#WL_DEVS[@]} )) || return 0
+    STEP_DESC="GPT, XFS reflink, fstab per UUID, mount protetto, permessi"
+    run_step "${WZ}Preparazione LUN" luns_apply
 }
 
 wizard_user() {
-    local v pw pw2
-    v=$(ask "Utente Veeam" "Utente locale usato da Veeam per il repository" "$CFG_VEEAM_USER") || return 1
-    valid_user "$v" || { msg "Errore" "Nome utente non valido: $v"; return 1; }
+    local v pw pw2 rc
+    while :; do
+        v=$(ask "${WZ}Utente Veeam" "Utente locale che Veeam usera' per il repository (credenziali single-use in VBR)." "$CFG_VEEAM_USER") || return 1
+        valid_user "$v" && break
+        msg "Nome non valido" "\"$v\": usa minuscole, numeri, _ e - (max 32, inizia con una lettera)."
+    done
     CFG_VEEAM_USER=$v
-    pw=$(askpw "Password" "Password per $v (vuoto = generata, oppure invariata se esiste gia')") || return 1
+    pw=$(askpw "${WZ}Password" "Password per $v.\n\nVuoto (consigliato) = generata e mostrata alla fine; se l'utente esiste gia' resta invariata.") || return 1
     if [[ -n $pw ]]; then
-        pw2=$(askpw "Password" "Ripeti la password") || return 1
+        pw2=$(askpw "${WZ}Password" "Ripeti la password") || return 1
         [[ $pw == "$pw2" ]] || { msg "Errore" "Le password non coincidono."; return 1; }
     fi
     CFG_VEEAM_PASSWORD=$pw
-    clear; step_user; CFG_VEEAM_PASSWORD=""; pause
+    STEP_DESC="creazione, password, sudo temporaneo, permessi 700 sui repository"
+    run_step "${WZ}Utente Veeam" step_user; rc=$?
+    CFG_VEEAM_PASSWORD=""
+    return $rc
+}
+
+# riepilogo finale nel terminale: a colori e scorrevole
+wizard_summary() {
+    local nm w d mnt sz rf own sc mp l
+    sc=$(session_count); mp=$(multipath -l 2>/dev/null | grep -c 'dm-')
+    clear
+    banner "Riepilogo" "server $(hostname) - IP $(hostname -I 2>/dev/null | xargs)"
+    (( DRY_RUN )) && outcome SIM "Simulazione: nessuna modifica e' stata eseguita"
+    echo "Esito dei passi:"
+    printf '%b' "$WZ_REPORT" | while IFS= read -r l; do
+        case $l in *'[OK]'*) ok "${l#*] }" ;; *'[!!]'*) warn "${l#*] }" ;; *) err "${l#*] }" ;; esac
+    done
+    echo
+    info "iSCSI: $sc sessioni  -  multipath: $mp dispositivi"
+    if [[ -s $STATE_REPOS ]]; then
+        while IFS='|' read -r nm w d mnt; do
+            if mountpoint -q "$mnt" 2>/dev/null; then
+                sz=$(df -h --output=size "$mnt" 2>/dev/null | tail -n 1 | xargs)
+                rf=$(xfs_info "$mnt" 2>/dev/null | grep -q 'reflink=1' && echo 'reflink si' || echo 'reflink NO')
+                own=$(stat -c '%U %a' "$mnt" 2>/dev/null)
+                ok "Repository $nm: $mnt  $sz  $rf  $own"
+            else err "Repository $nm: $mnt NON montato"; fi
+        done <"$STATE_REPOS"
+    else info "Nessun repository preparato"; fi
+    if [[ -n $GEN_PASSWORD ]]; then
+        echo
+        outcome WARN "Utente $CFG_VEEAM_USER - password: $GEN_PASSWORD   (annotala: serve in VBR)"
+    fi
+    echo
+    veeam_hint
+    pause
+}
+
+offer_install() {
+    (( DRY_RUN )) && return 0
+    [[ $SELF == "$INSTALL_PATH" ]] && return 0
+    if [[ -x $INSTALL_PATH ]] && cmp -s "$SELF" "$INSTALL_PATH"; then return 0; fi
+    if yesno "Comando vrepo-setup.sh" "Installo lo script come comando di sistema?\n\nPotrai usarlo da qualsiasi cartella, anche dopo un riavvio:\n  sudo vrepo-setup.sh            (questo menu)\n  sudo vrepo-setup.sh status     (verifica)\n  sudo vrepo-setup.sh lockdown   (blindatura)"; then
+        if install -o root -g root -m 0755 "$SELF" "$INSTALL_PATH"; then ok "Installato $INSTALL_PATH"; else err "Installazione di $INSTALL_PATH non riuscita"; fi
+    fi
+}
+
+# passo del wizard: in caso di problemi chiede se proseguire
+wz_step() {
+    local label=$1; shift
+    "$@"
+    local rc=$?
+    WZ_REPORT+="  $(case $LAST_RESULT in ok) echo '[OK]';; avvisi) echo '[!!]';; *) echo '[XX]';; esac) $label\n"
+    if (( rc != 0 )); then
+        noyes "Passo non completato" "\"$label\" non e' andato a buon fine (vedi le righe rosse nel terminale).\n\nProseguire comunque con i passi successivi?" || return 1
+    fi
+    return 0
 }
 
 wizard_full() {
-    local ips cur
-    ips=$(hostname -I 2>/dev/null | xargs)
-    cur=$(sed -n 's/^InitiatorName=//p' /etc/iscsi/initiatorname.iscsi 2>/dev/null)
-    msg "Configurazione guidata" "Server: $(hostname)  ($ips)\nSistema: $(os_info | cut -d'|' -f3)\nInitiatorName: ${cur:-(open-iscsi non installato)}\n\nPassi:\n 1. pacchetti e ora di sistema\n 2. initiator e target iSCSI\n 3. multipath\n 4. LUN: GPT, XFS reflink, fstab, mount protetto\n 5. utente Veeam con sudo temporaneo\n\nDopo l'aggiunta in VBR: Blindatura dal menu.\nSimulazione: $( ((DRY_RUN)) && echo ATTIVA || echo no)" || return
-    wizard_network || return
+    local tot=6
+    WZ_REPORT=""
+    msg "Configurazione guidata" "Server $(hostname) ($(hostname -I 2>/dev/null | xargs)) - $(os_info | cut -d'|' -f3)\nInitiatorName: $(sed -n 's/^InitiatorName=//p' /etc/iscsi/initiatorname.iscsi 2>/dev/null)\n\n$(state_overview)\n\nAlla fine: riepilogo e passi da fare in Veeam.\n$( ((DRY_RUN)) && echo 'SIMULAZIONE ATTIVA: mostra i comandi senza eseguirli.' || echo 'Le modifiche vengono applicate davvero.')" || return
+
+    WZ="Passo 1/$tot - "
     wizard_ntp || return
-    clear
-    step_packages && step_ntp && step_initiator || { pause; return; }
-    step_targets || { pause; return; }
-    pause
+    STEP_DESC="pacchetti open-iscsi, xfsprogs, parted, multipath-tools; fuso orario e NTP"
+    wz_step "Ora di sistema e pacchetti" run_step "${WZ}Ora e pacchetti" step_prep_base || return
+
+    WZ="Passo 2/$tot - "
+    wizard_network || return
+    STEP_DESC="InitiatorName e avvio automatico delle sessioni"
+    wz_step "Initiator iSCSI" run_step "${WZ}Initiator iSCSI" step_initiator || return
+
+    WZ="Passo 3/$tot - "
+    STEP_DESC="discovery sui portali, scelta del target, login con riconnessione automatica"
+    wz_step "Login ai target" run_step "${WZ}Target iSCSI" step_targets || return
+
+    WZ="Passo 4/$tot - "
     wizard_multipath || return
-    clear; step_multipath; pause
-    wizard_luns
-    wizard_user || return
+    STEP_DESC="multipath.conf, servizio multipathd, verifica dei percorsi"
+    wz_step "Multipath" run_step "${WZ}Multipath" step_multipath || return
+
+    WZ="Passo 5/$tot - "
+    LAST_RESULT="ok"
+    wz_step "LUN e repository" wizard_luns || return
+
+    WZ="Passo 6/$tot - "
+    wz_step "Utente Veeam" wizard_user || return
+
+    WZ=""
     save_config
-    msg "Fatto" "$(veeam_hint)"
+    offer_install
+    wizard_summary
 }
+
+step_prep_base() { local rc=0; step_packages || rc=1; step_ntp || rc=1; return $rc; }
 
 wizard_menu() {
     local ch
     while :; do
-        ch=$(wt --title "Menu principale" --menu "Host $(hostname) - $(hostname -I 2>/dev/null | xargs)\nSimulazione: $( ((DRY_RUN)) && echo ATTIVA || echo no)" 24 80 14 \
-            1 "Configurazione guidata completa" \
-            2 "Pacchetti e ora di sistema (NTP)" \
+        WZ=""
+        wt_size
+        ch=$(wt --ok-button "Scegli" --cancel-button "Esci" --title "vrepo-setup - menu principale" --default-item "${ch:-1}" --menu "Server $(hostname)  ($(hostname -I 2>/dev/null | xargs))\nSimulazione: $( ((DRY_RUN)) && echo 'ATTIVA (nessuna modifica)' || echo 'no (le modifiche vengono applicate)')\n\nPrima configurazione: voce 1. Dopo l'aggiunta in Veeam: voce 8." "$WT_H" "$WT_W" $((WT_H - 10 < 13 ? WT_H - 10 : 13)) \
+            1 "Configurazione guidata completa (consigliata)" \
+            2 "Ora di sistema e pacchetti" \
             3 "Initiator iSCSI" \
-            4 "Connessione ai target iSCSI" \
+            4 "Login ai target iSCSI" \
             5 "Multipath" \
-            6 "Prepara LUN (GPT, XFS, fstab, mount)" \
+            6 "Prepara LUN (partizione, XFS, mount)" \
             7 "Utente Veeam e permessi" \
             8 "Blindatura (dopo l'aggiunta in Veeam)" \
-            9 "Riapri per aggiornamento Veeam (temporaneo)" \
+            9 "Riapri per aggiornare Veeam (temporaneo)" \
             10 "Disconnetti target iSCSI" \
             11 "Stato e verifica" \
-            12 "Simulazione on/off" \
+            12 "Simulazione: $( ((DRY_RUN)) && echo 'disattiva' || echo 'attiva')" \
             0 "Esci") || break
         case $ch in
             1) wizard_full ;;
-            2) wizard_ntp && { clear; step_packages; step_ntp; pause; } ;;
-            3) wizard_network && { clear; step_initiator; pause; } ;;
-            4) { [[ -n $CFG_ISCSI_PORTALS ]] || wizard_network; } && { clear; step_targets; pause; } ;;
-            5) wizard_multipath && { clear; step_multipath; pause; } ;;
+            2) wizard_ntp && run_step "Ora e pacchetti" step_prep_base ;;
+            3) wizard_network && run_step "Initiator iSCSI" step_initiator ;;
+            4) { [[ -n $CFG_ISCSI_PORTALS ]] || wizard_network; } && run_step "Target iSCSI" step_targets ;;
+            5) wizard_multipath && run_step "Multipath" step_multipath ;;
             6) wizard_luns ;;
             7) wizard_user ;;
-            8) clear; step_lockdown; pause ;;
-            9) clear; step_unlock; pause ;;
-            10) clear; step_remove_targets; pause ;;
-            11) clear; step_status; pause ;;
+            8) run_step "Blindatura" step_lockdown ;;
+            9) run_step "Riapertura temporanea" step_unlock ;;
+            10) run_step "Disconnessione target" step_remove_targets ;;
+            11) run_step "Stato e verifica" step_status ;;
             12) DRY_RUN=$((1 - DRY_RUN)) ;;
             0) break ;;
         esac
@@ -1201,6 +1461,7 @@ main() {
         (( GUI )) && { err "Il comando $cmd richiede un terminale"; exit 2; }
         command -v whiptail >/dev/null 2>&1 || ensure_pkgs whiptail || die "whiptail non disponibile"
         INTERACTIVE=1
+        export NEWT_COLORS="$WT_THEME"
     fi
     [[ $cmd == scan ]] || info "vrepo-setup $VERSION - comando $cmd$( ((DRY_RUN)) && echo ' (SIMULAZIONE)')"
     local rc=0
