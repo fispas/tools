@@ -9,6 +9,7 @@ Regole complete in [CLAUDE.md](CLAUDE.md). Per un nuovo tool si parte da [`_temp
 ### Active Directory — [`active-directory/`](active-directory/)
 | Tool | Descrizione | Versione |
 |---|---|---|
+| [gmsa-identity](active-directory/gmsa-identity/) | Trova servizi e attività pianificate con account utente di dominio e li sposta su un gMSA: analisi multi-computer, verifica dei principal autorizzati, diritti via LSA, backup, aggiornamento dello schema delle attività, ripristino | 1.0.0 |
 | [share-permissions](active-directory/share-permissions/) | Share: migrazione dei permessi da utenti a gruppi AD (RW/RO) e hardening (permessi share, ABE, cifratura), con backup e simulazione | 1.0.0 |
 
 ### Remote Desktop / Terminal Server — [`rds/`](rds/)

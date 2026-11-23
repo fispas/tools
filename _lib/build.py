@@ -19,6 +19,8 @@ TOOLS = {
         (f'{FSL}/local_head.ps1', [f'{FSL}/fslogix_engine.ps1', f'{FSL}/local_engine.ps1'], f'{FSL}/local_gui.ps1'),
     'active-directory/ad-hardening/Invoke-ADAssessment.ps1':
         ('active-directory/ad-hardening/_src/head.ps1', ['active-directory/ad-hardening/_src/engine.ps1', 'active-directory/ad-hardening/_src/hardening.ps1', 'active-directory/ad-hardening/_src/extra.ps1'], 'active-directory/ad-hardening/_src/gui.ps1'),
+    'active-directory/gmsa-identity/Set-GmsaIdentity.ps1':
+        ('active-directory/gmsa-identity/_src/head.ps1', ['active-directory/gmsa-identity/_src/engine.ps1'], 'active-directory/gmsa-identity/_src/gui.ps1'),
     'active-directory/share-permissions/Set-SharePermissions.ps1':
         ('active-directory/share-permissions/_src/head.ps1', ['active-directory/share-permissions/_src/engine.ps1'], 'active-directory/share-permissions/_src/gui.ps1'),
     'backup/veeam-hardened-repo/Initialize-VeeamHardenedRepo.ps1':

@@ -2552,7 +2552,11 @@ function Read-ToolConfig([string]$Path) {
 function Save-ToolConfig($Config, [string]$Path) {
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $json = [pscustomobject]$Config | ConvertTo-Json -Depth 4
+    # i campi Password non finiscono mai su disco: vanno digitati a ogni esecuzione
+    $save = [ordered]@{}
+    $secret = @($ToolSchema | Where-Object { $_.Type -eq 'Password' -and $_.Key } | ForEach-Object { $_.Key })
+    foreach ($k in @($Config.Keys)) { if ($secret -notcontains $k) { $save[$k] = $Config[$k] } }
+    $json = [pscustomobject]$save | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($true)))
 }
 
@@ -2811,6 +2815,11 @@ foreach ($f in $ToolSchema) {
             $c = New-Object System.Windows.Forms.CheckBox
             $c.AutoSize = $true
             $c.Anchor = 'Left'
+        }
+        'Password' {
+            $c = New-Object System.Windows.Forms.TextBox
+            $c.Anchor = 'Left, Right'
+            $c.UseSystemPasswordChar = $true
         }
         default {
             $c = New-Object System.Windows.Forms.TextBox
