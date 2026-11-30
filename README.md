@@ -11,6 +11,9 @@ Regole complete in [CLAUDE.md](CLAUDE.md). Per un nuovo tool si parte da [`_temp
 |---|---|---|
 | [gmsa-identity](active-directory/gmsa-identity/) | Trova servizi e attività pianificate con account utente di dominio e li sposta su un gMSA: analisi multi-computer, verifica dei principal autorizzati, diritti via LSA, backup, aggiornamento dello schema delle attività, ripristino | 1.0.0 |
 | [share-permissions](active-directory/share-permissions/) | Share: migrazione dei permessi da utenti a gruppi AD (RW/RO) e hardening (permessi share, ABE, cifratura), con backup e simulazione | 1.0.0 |
+| [time-sync/set-timesyncgpo](active-directory/time-sync/set-timesyncgpo/) | Time sync di dominio via GPO: PDC su NTP esterno, DC sulla gerarchia di dominio, DC Hyper-V senza VMICTimeProvider; filtri WMI per ruolo, inventario DC, pulizia delle GPO esistenti con backup, verifica sui DC | 1.4.1 |
+| [time-sync/get-timesyncgpoinventory](active-directory/time-sync/get-timesyncgpoinventory/) | Inventario in sola lettura delle GPO che agiscono su W32Time (modelli amministrativi, GPP, script), con link, filtri e applicazione effettiva: report HTML/CSV | 1.0.0 |
+| [time-sync/repair-pdctimesync](active-directory/time-sync/repair-pdctimesync/) | Correzione locale d'emergenza del time sync del PDC verso NTP esterno, con controlli preliminari e simulazione di default | 1.1.0 |
 
 ### Remote Desktop / Terminal Server — [`rds/`](rds/)
 | Tool | Descrizione | Versione |
