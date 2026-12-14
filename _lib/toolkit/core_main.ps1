@@ -525,7 +525,8 @@ function Show-Items($Items) {
     $grid.Rows.Clear()
     foreach ($it in @($Items)) {
         $vals = New-Object System.Collections.Generic.List[object]
-        $vals.Add($false)
+        # Preselect (facoltativo nell'elemento): la riga parte gia' spuntata
+        $vals.Add([bool]($it.Selectable -and $it.Preselect))
         foreach ($col in $ToolColumns) { $vals.Add([string]$it.($col.Name)) }
         $vals.Add('')
         $idx = $grid.Rows.Add($vals.ToArray())

@@ -10,6 +10,7 @@ Regole complete in [CLAUDE.md](CLAUDE.md). Per un nuovo tool si parte da [`_temp
 | Tool | Descrizione | Versione |
 |---|---|---|
 | [gmsa-identity](active-directory/gmsa-identity/) | Trova servizi e attività pianificate con account utente di dominio e li sposta su un gMSA: analisi multi-computer, verifica dei principal autorizzati, diritti via LSA, backup, aggiornamento dello schema delle attività, ripristino | 1.0.0 |
+| [password-never-expires](active-directory/password-never-expires/) | Toglie "Password never expires" agli utenti scelti in una GUI (utenti col flag gia' spuntati): scadenza calcolata da policy di dominio e PSO, avvisi per password gia' scaduta e account di servizio, esclusioni, backup, verifica, ripristino. Solo ADSI | 1.0.0 |
 | [share-permissions](active-directory/share-permissions/) | Share: migrazione dei permessi da utenti a gruppi AD (RW/RO) e hardening (permessi share, ABE, cifratura), con backup e simulazione | 1.0.0 |
 | [time-sync/set-timesyncgpo](active-directory/time-sync/set-timesyncgpo/) | Time sync di dominio via GPO: PDC su NTP esterno, DC sulla gerarchia di dominio, DC Hyper-V senza VMICTimeProvider; filtri WMI per ruolo, inventario DC, pulizia delle GPO esistenti con backup, verifica sui DC | 1.4.1 |
 | [time-sync/get-timesyncgpoinventory](active-directory/time-sync/get-timesyncgpoinventory/) | Inventario in sola lettura delle GPO che agiscono su W32Time (modelli amministrativi, GPP, script), con link, filtri e applicazione effettiva: report HTML/CSV | 1.0.0 |

@@ -21,6 +21,8 @@ TOOLS = {
         ('active-directory/ad-hardening/_src/head.ps1', ['active-directory/ad-hardening/_src/engine.ps1', 'active-directory/ad-hardening/_src/hardening.ps1', 'active-directory/ad-hardening/_src/extra.ps1'], 'active-directory/ad-hardening/_src/gui.ps1'),
     'active-directory/gmsa-identity/Set-GmsaIdentity.ps1':
         ('active-directory/gmsa-identity/_src/head.ps1', ['active-directory/gmsa-identity/_src/engine.ps1'], 'active-directory/gmsa-identity/_src/gui.ps1'),
+    'active-directory/password-never-expires/Clear-PasswordNeverExpires.ps1':
+        ('active-directory/password-never-expires/_src/head.ps1', ['active-directory/password-never-expires/_src/engine.ps1'], 'active-directory/password-never-expires/_src/gui.ps1'),
     'active-directory/share-permissions/Set-SharePermissions.ps1':
         ('active-directory/share-permissions/_src/head.ps1', ['active-directory/share-permissions/_src/engine.ps1'], 'active-directory/share-permissions/_src/gui.ps1'),
     'backup/veeam-hardened-repo/Initialize-VeeamHardenedRepo.ps1':
