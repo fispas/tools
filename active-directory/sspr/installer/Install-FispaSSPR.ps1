@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Procedura passo passo con interfaccia grafica: chiede solo le informazioni necessarie ed esegue tutto il resto.
-      1. pacchetto dell'applicazione (cartella app accanto allo script, zip, oppure download da GitHub con token)
+      1. pacchetto dell'applicazione: incorporato nello script (versione "file unico" prodotta dalla pipeline),
+         oppure cartella app accanto allo script, zip, o download da GitHub con token
       2. prerequisiti e strumenti RSAT (installati in automatico se mancano)
       3. estensione dello schema AD (una volta per foresta, con conferma)
       4. KDS root key e gMSA dedicato, installato e verificato su questo server, SPN HTTP
@@ -22,14 +23,21 @@
 .PARAMETER Uninstall
     Rimuove servizio, programma e regola firewall (con scelta se mantenere dati e chiave master).
 
+.PARAMETER ExtractTo
+    Solo per la versione "file unico": estrae il pacchetto incorporato nella cartella indicata ed esce,
+    senza interfaccia e senza modificare nulla (usato dalla pipeline per la verifica).
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Install-FispaSSPR.ps1
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Install-FispaSSPR.ps1 -Uninstall
 
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\Install-FispaSSPR.ps1 -ExtractTo C:\Temp\FispaSSPR-pacchetto
+
 .NOTES
-    Versione: 0.3.0
+    Versione: 0.5.1
     Repo:     fispas/tools (active-directory/sspr/installer)
     Richiede: server membro del dominio (non DC), Windows Server 2016+, amministratore locale e diritti AD adeguati
               (Domain Admins per gMSA/deleghe/gruppi, Schema Admins solo per lo schema)
@@ -37,10 +45,76 @@
 [CmdletBinding()]
 param(
     [string]$PackagePath,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$ExtractTo
 )
 
 $ErrorActionPreference = 'Stop'
+$SelfPath = $PSCommandPath
+
+# ------------------------------------------------------------------ pacchetto incorporato (file unico)
+# La versione "file unico" (installer/Build-SingleFile.ps1, eseguito dalla pipeline) ha in fondo a questo script un
+# blocco di commento con lo zip dell'applicazione in base64: intestazione con SHA-256 e dimensione, righe di dati
+# da 64 KB, riga di chiusura. Per PowerShell e' solo un commento; qui lo si legge in streaming, lo si verifica e lo si estrae.
+$EmbeddedLabel = '(incorporato in questo installer)'
+function Get-EmbeddedPackageInfo([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    $r = New-Object System.IO.StreamReader($Path)
+    try {
+        while ($null -ne ($line = $r.ReadLine())) {
+            if ($line -match '^FISPASSPR-PAYLOAD sha256=([0-9a-f]{64}) bytes=(\d+)$') { return [pscustomobject]@{ Sha256 = $Matches[1]; Bytes = [long]$Matches[2] } }
+        }
+    } finally { $r.Dispose() }
+    $null
+}
+# Blocco autonomo (eseguito anche in un runspace separato): restituisce la cartella con il pacchetto estratto.
+$ExpandEmbeddedPackage = {
+    param([string]$Path, [string]$Destination)
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $okFile = Join-Path $Destination '.estratto'
+    $r = New-Object System.IO.StreamReader($Path)
+    $zip = $null; $fs = $null; $sha = $null
+    try {
+        $want = $null; $size = 0L
+        while ($null -ne ($line = $r.ReadLine())) {
+            if ($line -match '^FISPASSPR-PAYLOAD sha256=([0-9a-f]{64}) bytes=(\d+)$') { $want = $Matches[1]; $size = [long]$Matches[2]; break }
+        }
+        if (-not $want) { throw 'Questo script non contiene il pacchetto incorporato.' }
+        if ((Test-Path -LiteralPath $okFile) -and ([IO.File]::ReadAllText($okFile).Trim() -eq $want)) { return $Destination }
+        $zip = Join-Path ([IO.Path]::GetTempPath()) ('FispaSSPR-' + $want.Substring(0, 12) + '.zip')
+        $fs = [IO.File]::Create($zip)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $end = $false
+        while ($null -ne ($line = $r.ReadLine())) {
+            if ($line -eq 'FISPASSPR-PAYLOAD-END') { $end = $true; break }
+            try { $b = [Convert]::FromBase64String($line) } catch { throw 'Pacchetto incorporato danneggiato o incompleto (file troncato o modificato): riscaricare l''installer.' }
+            $fs.Write($b, 0, $b.Length)
+            [void]$sha.TransformBlock($b, 0, $b.Length, $null, 0)
+        }
+        [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+        $got = -join ($sha.Hash | ForEach-Object { $_.ToString('x2') })
+        $len = $fs.Length; $fs.Dispose(); $fs = $null
+        if (-not $end -or $len -ne $size -or $got -ne $want) {
+            throw "Pacchetto incorporato danneggiato o incompleto (attesi $size byte, letti $len; SHA-256 $(if ($got -eq $want) { 'corretto' } else { 'diverso' })): riscaricare l'installer."
+        }
+        if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $Destination)
+        [IO.File]::WriteAllText($okFile, $want)
+        $Destination
+    } finally {
+        if ($fs) { $fs.Dispose() }
+        if ($sha) { $sha.Dispose() }
+        $r.Dispose()
+        if ($zip -and (Test-Path -LiteralPath $zip)) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+    }
+}
+if ($ExtractTo) {
+    $dest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExtractTo)
+    $out = & $ExpandEmbeddedPackage $SelfPath $dest
+    Write-Output "Pacchetto estratto in $out"
+    return
+}
 
 # ------------------------------------------------------------------ elevazione e STA
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -56,7 +130,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.DirectorySer
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$Version = '0.5.0'
+$Version = '0.5.1'
 $DataDir = Join-Path $env:ProgramData 'FispaSSPR'
 $InstallDir = Join-Path $env:ProgramFiles 'FispaSSPR'
 $StateFile = Join-Path $DataDir 'installer-state.json'
@@ -81,7 +155,7 @@ $W = [ordered]@{
     CertMode = 'Esistente'; CertThumbprint = ''; CertTemplate = 'WebServer'; Port = 443
     Company = ''; Helpdesk = ''; Totp = $true; Sms = $true; Email = $true; MinMethods = 2; ResetVerifications = 2; FirstEnrollWindows = $true
     SmtpHost = ''; SmtpPort = 25; SmtpTls = $true; SmtpFrom = ''; SmtpUser = ''
-    SmsProvider = 'AndroidGatewayLocal'; SmsEndpoint = 'http://192.168.1.50:8080/message'; SmsUser = ''
+    SmsProvider = 'AndroidGatewayLocal'; SmsEndpoint = ''; SmsUser = ''
     Breached = 'OnlineKAnonymity'; BannedWords = @(); BackupFile = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'FispaSSPR-chiave-backup.json')
 }
 if (Test-Path -LiteralPath $StateFile) {
@@ -241,10 +315,21 @@ function Add-Page([string]$Name, [scriptblock]$Show, [scriptblock]$Leave) { $Pag
 # 1 - pacchetto e prerequisiti -------------------------------------------------------------
 Add-Page 'Pacchetto e prerequisiti' {
     New-Page 'Pacchetto e prerequisiti' "Questa procedura installa il portale FispaSSPR su questo server ($env:COMPUTERNAME). Serve il pacchetto dell'applicazione: se lo script e' nella cartella del pacchetto viene trovato da solo."
+    $script:Embedded = Get-EmbeddedPackageInfo $SelfPath
     $pkg = $W.Package
-    if (-not $pkg) { $base = if ($PackagePath) { $PackagePath } else { $PSScriptRoot }; $pkg = $base }
+    if ($PackagePath) { $pkg = $PackagePath }
+    elseif ($script:Embedded) { $pkg = $EmbeddedLabel }
+    elseif (-not $pkg) { $pkg = $PSScriptRoot }
+    if ($script:Embedded) {
+        Add-Text ("Questo installer contiene gia' l'applicazione ({0:N1} MB): non serve scaricare altro, premi Avanti." -f ($script:Embedded.Bytes / 1MB)) 'DarkGreen' | Out-Null
+    }
     $script:fPkg = Add-Field 'Pacchetto (cartella o .zip)' $pkg -Width 520
     Add-Button 'Sfoglia zip...' { $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Pacchetto (*.zip)|*.zip'; if ($d.ShowDialog() -eq 'OK') { $script:fPkg.Text = $d.FileName } } | Out-Null
+    if ($script:Embedded) {
+        $script:Y += 8
+        Add-Text 'Prerequisiti verificati premendo Avanti: server membro del dominio (non domain controller), Windows Server 2016 o successivo, strumenti RSAT (installati se mancano).'
+        return
+    }
     Add-Text 'Oppure scarica l''ultimo pacchetto compilato da GitHub (repo privato: serve un token fine-grained con permesso Actions: Read).'
     $script:fRepo = Add-Field 'Repository (proprietario/nome)' 'fispas/tools'
     $script:fToken = Add-Field 'Token GitHub' '' -Password
@@ -272,7 +357,13 @@ Add-Page 'Pacchetto e prerequisiti' {
     Add-Text 'Prerequisiti verificati premendo Avanti: server membro del dominio (non domain controller), Windows Server 2016 o successivo, strumenti RSAT (installati se mancano).'
 } {
     $p = $script:fPkg.Text.Trim()
-    if ($p -like '*.zip') {
+    if ($p -eq $EmbeddedLabel) {
+        $dest = Join-Path ([IO.Path]::GetTempPath()) 'FispaSSPR-pacchetto'
+        Log 'Estrazione e verifica (SHA-256) del pacchetto incorporato...'
+        $p = @(Invoke-Async { & ([scriptblock]::Create($code)) $self $dest } @{ code = $ExpandEmbeddedPackage.ToString(); self = $SelfPath; dest = $dest })[-1]
+        Log "Pacchetto estratto in $p" 'OK'
+    }
+    elseif ($p -like '*.zip') {
         $dest = Join-Path $DataDir 'package'
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         Expand-Archive -LiteralPath $p -DestinationPath $dest -Force; $p = $dest
@@ -497,6 +588,7 @@ Add-Page 'Portale, email e SMS' {
     $script:fMin = Add-Field 'Metodi minimi da registrare' $W.MinMethods -Width 60
     $script:fResetV = Add-Field 'Verifiche richieste per il reset' $W.ResetVerifications -Width 60
     $script:cFirstWin = Add-Check 'Prima registrazione dei metodi solo dal PC aziendale (accesso Windows) - consigliato' ([bool]$W.FirstEnrollWindows)
+    Add-Text 'Email e SMS sono facoltativi: se SMTP o gateway restano vuoti il metodo viene disattivato, l''installazione prosegue e si configurano poi dal pannello (Configurazione > Email e SMS).' 'DarkGreen' | Out-Null
     $script:Y += 6; Add-Text 'Email (SMTP)' 'Black' | Out-Null
     $script:fSmtpHost = Add-Field 'Server SMTP' $W.SmtpHost
     $script:fSmtpPort = Add-Field 'Porta' $W.SmtpPort -Width 80
@@ -513,7 +605,7 @@ Add-Page 'Portale, email e SMS' {
     } | Out-Null
     $script:Y += 6; Add-Text 'SMS: SMS Gateway for Android (app gratuita, modalita'' Local Server) su un telefono con SIM in LAN, oppure connettore HTTP generico.' 'Black' | Out-Null
     $script:cSmsProv = Add-Combo 'Provider' @('AndroidGatewayLocal', 'GenericHttp') $W.SmsProvider
-    $script:fSmsUrl = Add-Field 'URL di invio' $W.SmsEndpoint -Width 520
+    $script:fSmsUrl = Add-Field 'URL di invio (es. http://192.168.1.50:8080/message)' $W.SmsEndpoint -Width 520
     $script:fSmsUser = Add-Field 'Utente (dall''app)' $W.SmsUser
     $script:fSmsPwd = Add-Field 'Password (dall''app)' $Secrets.SmsPassword -Password
     $script:fSmsTest = Add-Field 'Cellulare di prova (+39...)' ''
@@ -529,16 +621,30 @@ Add-Page 'Portale, email e SMS' {
 } {
     $W.Company = $script:fCompany.Text.Trim(); $W.Helpdesk = $script:fHelp.Text.Trim()
     $W.Totp = $script:cTotp.Checked; $W.Sms = $script:cSms.Checked; $W.Email = $script:cEmail.Checked
-    $W.MinMethods = [int]$script:fMin.Text; $W.ResetVerifications = [int]$script:fResetV.Text; $W.FirstEnrollWindows = $script:cFirstWin.Checked
-    $W.SmtpHost = $script:fSmtpHost.Text.Trim(); $W.SmtpPort = [int]$script:fSmtpPort.Text; $W.SmtpTls = $script:cSmtpTls.Checked
+    $n = 0; $W.MinMethods = $(if ([int]::TryParse($script:fMin.Text.Trim(), [ref]$n)) { $n } else { 1 })
+    $n = 0; $W.ResetVerifications = $(if ([int]::TryParse($script:fResetV.Text.Trim(), [ref]$n)) { $n } else { 1 })
+    $W.FirstEnrollWindows = $script:cFirstWin.Checked
+    $n = 0; $W.SmtpPort = $(if ([int]::TryParse($script:fSmtpPort.Text.Trim(), [ref]$n) -and $n -ge 1 -and $n -le 65535) { $n } else { 25 })
+    $W.SmtpHost = $script:fSmtpHost.Text.Trim(); $W.SmtpTls = $script:cSmtpTls.Checked
     $W.SmtpFrom = $script:fSmtpFrom.Text.Trim(); $W.SmtpUser = $script:fSmtpUser.Text.Trim(); $Secrets.SmtpPassword = $script:fSmtpPwd.Text
     $W.SmsProvider = [string]$script:cSmsProv.SelectedItem; $W.SmsEndpoint = $script:fSmsUrl.Text.Trim(); $W.SmsUser = $script:fSmsUser.Text.Trim(); $Secrets.SmsPassword = $script:fSmsPwd.Text
+    if ($W.SmsEndpoint -eq 'http://192.168.1.50:8080/message') { $W.SmsEndpoint = '' }   # esempio delle versioni precedenti, non un gateway reale
     $W.Breached = [string]$script:cBreach.SelectedItem
     $W.BannedWords = @($script:fBanned.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    # Le parti facoltative non bloccano: si disattiva cio' che non e' configurato e si avvisa (tutto si completa poi dal pannello).
+    $notes = @()
+    if ($W.Email -and (-not $W.SmtpHost -or -not $W.SmtpFrom)) { $W.Email = $false; $notes += 'Email personale disattivata: server SMTP o mittente non indicati.' }
+    if ($W.Sms -and -not $W.SmsEndpoint) { $W.Sms = $false; $notes += 'SMS disattivati: URL del gateway non indicato.' }
     $m = [int]$W.Totp + [int]$W.Sms + [int]$W.Email
-    if ($m -lt $W.MinMethods) { throw "Metodi attivi ($m) inferiori al minimo richiesto ($($W.MinMethods))." }
-    if ($W.Email -and (-not $W.SmtpHost -or -not $W.SmtpFrom)) { throw 'Email attiva: indicare server SMTP e mittente.' }
-    if ($W.Sms -and -not $W.SmsEndpoint) { throw "SMS attivi: indicare l'URL del gateway." }
+    if ($m -eq 0) { $W.Totp = $true; $m = 1; $notes += 'Nessun metodo utilizzabile: attivata l''app di autenticazione (TOTP), che non richiede configurazioni.' }
+    if ($W.MinMethods -lt 1) { $W.MinMethods = 1 }
+    if ($W.MinMethods -gt $m) { $notes += "Metodi minimi da registrare portati da $($W.MinMethods) a $m (metodi attivi)."; $W.MinMethods = $m }
+    if ($W.ResetVerifications -lt 1) { $W.ResetVerifications = 1 }
+    if ($W.ResetVerifications -gt $W.MinMethods) { $notes += "Verifiche per il reset portate da $($W.ResetVerifications) a $($W.MinMethods) (non possono superare i metodi minimi)."; $W.ResetVerifications = $W.MinMethods }
+    if ($notes) {
+        foreach ($t in $notes) { Log $t 'WARN' }
+        Show-Info ("L'installazione prosegue con queste modifiche:`r`n`r`n- " + ($notes -join "`r`n- ") + "`r`n`r`nSi cambiano in qualsiasi momento dal pannello: Configurazione > Email e SMS / Verifica e password.")
+    }
     $true
 }
 

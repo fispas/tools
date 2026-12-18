@@ -4,3 +4,5 @@ TestResults/
 .vs/
 *.user
 publish/
+dist/
+dist-single/

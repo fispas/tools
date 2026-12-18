@@ -1,16 +1,18 @@
 # sspr — Self Service Password Reset (on-prem)
 
-> **Versione 0.5.0** — motore, servizio web (.NET 10 LTS), portale utenti multilingua, pannello di amministrazione completamente personalizzabile con report, avvisi di scadenza, campagne di registrazione, inoltro a SIEM e installer guidato scritti. **Mai compilato né eseguito finora**: la prima verifica reale è la pipeline GitHub Actions, poi un'installazione di prova in laboratorio. Su richiesta, il progetto vive qui in `fispas/tools`, anche se è un'applicazione web.
+> **Versione 0.5.1** — motore, servizio web (.NET 10 LTS), portale utenti multilingua, pannello di amministrazione completamente personalizzabile con report, avvisi di scadenza, campagne di registrazione, inoltro a SIEM e installer guidato scritti. Compilato e testato dalla pipeline GitHub Actions; installazione di prova in laboratorio in corso. Su richiesta, il progetto vive qui in `fispas/tools`, anche se è un'applicazione web.
 
 ## Installazione rapida
 
-Fuori dall'installer serve solo questo:
-1. **Scaricare il pacchetto**: repo `fispas/tools` → *Actions* → workflow *sspr* → ultima esecuzione verde → artefatto **FispaSSPR-package** (zip). In alternativa l'installer lo scarica da solo con un token GitHub fine-grained (permesso *Actions: Read* sul repo).
-2. Estrarlo sul **server membro** che ospiterà il portale (Windows Server 2016+, non un DC) e lanciare, come amministratore con un account Domain Admins:
+Serve **un solo file**, con l'applicazione già dentro:
+1. **Scaricare `Install-FispaSSPR.ps1`**: repo `fispas/tools` → *Releases* → **FispaSSPR - ultima build** (tag `sspr-latest`) → *Assets*. È rigenerato a ogni build riuscita su `main` (circa 65 MB: contiene il pacchetto compresso, verificato con SHA-256 prima dell'uso). Non servono zip, token né accesso a internet dal server.
+2. Copiarlo sul **server membro** che ospiterà il portale (Windows Server 2016+, non un DC) e lanciarlo con un account Domain Admins (si eleva da solo se serve):
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\Install-FispaSSPR.ps1
    ```
 3. Al termine, se si usa un nome dedicato (es. `password.contoso.local`), creare il **record DNS** CNAME verso il server.
+
+Alternative: artefatto **FispaSSPR-installer** (stesso file, dentro uno zip) o artefatto **FispaSSPR-package** (cartella con `app\`, `schema\` e l'installer senza pacchetto incorporato, che in alternativa scarica da solo l'ultimo pacchetto con un token GitHub fine-grained con permesso *Actions: Read*). Se un antivirus/EDR blocca lo script grande per il blocco base64 incorporato, usare il pacchetto classico.
 
 Tutto il resto lo fa la procedura, chiedendo passo passo i dati:
 
@@ -21,7 +23,7 @@ Tutto il resto lo fa la procedura, chiedendo passo passo i dati:
 | gMSA | Nome del gMSA, nome DNS del portale | KDS root key (con attesa di 10 ore o subito se c'è un solo DC), creazione del gMSA autorizzato solo per questo server, `Install-ADServiceAccount` + test, SPN `HTTP/` |
 | Utenti e operatori | OU abilitate (lista con caselle), gruppi esclusi, nomi dei gruppi operatori | Crea *SSPR-Admins* / *SSPR-Helpdesk*, aggiunge l'operatore corrente, deleghe minime sulle OU (reset password, `lockoutTime`, `pwdLastSet`, `tokenGroups`, attributi `fispaSspr*` confidenziali) |
 | Certificato | Esistente / CA aziendale (modello) / PFX / autofirmato, porta | Richiesta o import, permesso di lettura della chiave privata al gMSA |
-| Portale, email e SMS | Nome azienda, help desk, metodi, SMTP, gateway SMS, password compromesse | Pulsanti **Invia email di prova** e **Invia SMS di prova** |
+| Portale, email e SMS | Nome azienda, help desk, metodi, SMTP, gateway SMS, password compromesse | Pulsanti **Invia email di prova** e **Invia SMS di prova**. SMTP e SMS sono **facoltativi**: se vuoti il metodo viene disattivato con un avviso e l'installazione prosegue (si configurano poi dal pannello); metodi minimi e verifiche vengono adeguati ai metodi attivi |
 | Installazione | Password del backup della chiave master | Copia in `%ProgramFiles%\FispaSSPR`, ACL su `%ProgramData%\FispaSSPR`, `config.json`, chiave master DPAPI-NG verso il gMSA + backup cifrato, Registro eventi `SSPR`, diritto *Accedi come servizio*, servizio Windows come gMSA con ripristino automatico, regola firewall Dominio/Privato, avvio e verifica |
 
 Lo stato della procedura (senza segreti) è salvato in `%ProgramData%\FispaSSPR\installer-state.json`: se serve aspettare la KDS root key si chiude e si riprende. Log in `%ProgramData%\FispaSSPR\installer_*.log`.
@@ -64,11 +66,12 @@ I testi predefiniti stanno in `src/FispaSspr.Web/Texts/texts.<lingua>.json` (it,
 | `tools/gen-texts.py` | Generatore del catalogo dei testi |
 | `tests/FispaSspr.Core.Tests` | Test xUnit (vettori RFC 6238/4648, manomissioni, iniezione LDAP, account protetti...) |
 | `api/openapi.yaml` | Contratto API tra interfaccia web e motore |
-| `installer/Install-FispaSSPR.ps1` | Installazione guidata con GUI, aggiornamento, disinstallazione |
+| `installer/Install-FispaSSPR.ps1` | Installazione guidata con GUI, aggiornamento, disinstallazione; `-ExtractTo <cartella>` estrae il pacchetto incorporato ed esce |
+| `installer/Build-SingleFile.ps1` | Crea la versione "file unico": accoda all'installer lo zip del pacchetto in base64 (blocco di commento con SHA-256) |
 | `installer/schema/FispaSSPR-Schema.ldf` | Estensione dello schema AD |
 | `docs/` | `schema.md`, `crypto.md`, `eventi.md` |
 
-**Build, test e pacchetto**: `.github/workflows/sspr.yml` su Windows a ogni push in questa cartella: controllo sintattico dell'installer con il parser di PowerShell 5.1, build, test, `dotnet publish` self-contained e artefatto **FispaSSPR-package** (`app\`, `schema\`, `Install-FispaSSPR.ps1`, `LEGGIMI.md`), conservato 90 giorni.
+**Build, test e pacchetto**: `.github/workflows/sspr.yml` su Windows a ogni push in questa cartella: controllo sintattico dell'installer con il parser di PowerShell 5.1, build, test, `dotnet publish` self-contained e artefatto **FispaSSPR-package** (`app\`, `schema\`, `Install-FispaSSPR.ps1`, `LEGGIMI.md`), conservato 90 giorni; poi installer in file unico con `Build-SingleFile.ps1`, verificato (parser 5.1, estrazione con `-ExtractTo`, `FispaSSPR.exe version`), pubblicato come artefatto **FispaSSPR-installer** e, per i push su `main`, nella release **sspr-latest**.
 
 Portale on-prem per Active Directory che permette agli utenti di:
 - **reimpostare** la password dimenticata;
@@ -208,6 +211,7 @@ Classe ausiliaria `fispaSsprUser` aggiunta alla classe `user`, con gli attributi
 6. Documentazione utente e amministratore, pagina da distribuire agli utenti.
 
 ## Changelog
+- **0.5.1** — **Installer in un solo file**: la pipeline produce `Install-FispaSSPR.ps1` con l'applicazione incorporata (zip in base64 in un blocco di commento, verificato con SHA-256 ed estratto in `%TEMP%`), scaricabile dalla release `sspr-latest`; nuovo `Build-SingleFile.ps1`, nuovo parametro `-ExtractTo`. Installer: SMTP e gateway SMS non bloccano più l'installazione. Se mancano, email e SMS vengono disattivati con un avviso (si attivano poi dal pannello); se non resta nessun metodo si attiva il TOTP; metodi minimi e verifiche per il reset vengono adeguati ai metodi attivi (prima un valore incoerente impediva poi di salvare la configurazione dal pannello). Porta SMTP non valida → 25. Nessun URL di esempio precompilato per il gateway SMS.
 - **0.5.0** — **.NET 10 LTS** (.NET 8 esce dal supporto il 10 novembre 2026). Sicurezza: reset con cronologia ed età minima della password (LDAP_SERVER_POLICY_HINTS), blocco giornaliero delle verifiche fallite, operatori del portale e altri gruppi privilegiati (Cert Publishers, Hyper-V Administrators, Storage Replica Administrators, DnsAdmins, Exchange) esclusi dal self-service, avviso all'email aziendale alla prima registrazione, chiusura delle altre sessioni dopo cambio o reset, limite per IP prima di quello globale, sessioni anonime sacrificabili al limite, nessuna sessione creata da richieste senza token, email accettate solo in formato stretto, inoltro SIEM/webhook che non si ferma mai su un errore. Installer: proprietario e permessi della cartella dati rafforzati (chiavi in sola lettura per il servizio), prima registrazione solo da PC aziendale come scelta consigliata. Correzioni: requisiti della password nella lingua dell'utente, avvisi di scadenza con recupero dei giorni saltati e senza doppioni anche con *Esegui ora*, campagna ferma se la registrazione è disattivata, errori di directory delle attività nell'audit, report con password scadute o da cambiare, eventi esatti nella scheda utente, tentativi dei codici modificabili senza riavvio, webhook anche in formato Teams (Adaptive Card).
 - **0.4.0** — portale multilingua (italiano e inglese, selettore in intestazione, testi personalizzabili per lingua); avvisi di scadenza della password e campagna di registrazione pianificati, con *Esegui ora* (eventi 1700-1702); report registrazioni e scadenze con CSV; inoltro dell'audit a syslog/SIEM e webhook; nuova grafica del portale e del pannello (icone, indicatori, schede, tabelle ordinabili). Validazione delle nuove impostazioni.
 - **0.3.0** — personalizzazione completa dal pannello (logo, icona, sfondo, colori, carattere, CSS, avviso, tutti i testi, notifiche per evento e canale, funzioni attivabili, impostazioni granulari, esporta/importa); editor della configurazione a schede al posto del JSON. Sicurezza: conferma d'identità per modifiche ai metodi e cambio password, prima registrazione solo da Windows (opzionale), verifica credenziali con LDAP "Who am I", rotazione della sessione al logout, scadenze di sessione utente e pannello, limite ai codici errati del secondo fattore, invio dei codici di reset in background, regole PSO solo dopo la verifica, solo oggetti utente da SID, file dell'aspetto validati, CSV senza formula injection, pulizia dell'audit, notifiche anche per le azioni dell'help desk (prima dell'azzeramento). `restore` chiede la password da console.

@@ -13,6 +13,8 @@ on:
 jobs:
   build-test-package:
     runs-on: windows-latest
+    permissions:
+      contents: write   # release "sspr-latest" con l'installer in file unico
     defaults:
       run:
         working-directory: active-directory/sspr
@@ -75,3 +77,40 @@ jobs:
           name: FispaSSPR-package
           path: active-directory/sspr/dist
           retention-days: 90
+
+      - name: Installer in file unico (applicazione incorporata)
+        shell: powershell
+        run: |
+          .\installer\Build-SingleFile.ps1 -Installer installer\Install-FispaSSPR.ps1 -PackageDir dist -OutputPath dist-single\Install-FispaSSPR.ps1
+          $f = (Resolve-Path 'dist-single\Install-FispaSSPR.ps1').Path
+          $sw = [Diagnostics.Stopwatch]::StartNew(); $errs = $null; $tok = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$tok, [ref]$errs)
+          if ($errs) { $errs | ForEach-Object { Write-Host "::error::riga $($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+          Write-Host ("Parser PowerShell 5.1: OK in {0:N1} s" -f $sw.Elapsed.TotalSeconds)
+          $x = Join-Path $env:RUNNER_TEMP 'sspr-estratto'
+          powershell -NoProfile -ExecutionPolicy Bypass -File $f -ExtractTo $x
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::Estrazione del pacchetto incorporato non riuscita'; exit 1 }
+          if (-not (Test-Path (Join-Path $x 'app\FispaSSPR.exe'))) { Write-Host '::error::FispaSSPR.exe assente nel pacchetto estratto'; exit 1 }
+          & (Join-Path $x 'app\FispaSSPR.exe') version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pubblica installer in file unico
+        uses: actions/upload-artifact@v4
+        with:
+          name: FispaSSPR-installer
+          path: active-directory/sspr/dist-single/Install-FispaSSPR.ps1
+          retention-days: 90
+
+      - name: Release sspr-latest (file singolo scaricabile)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'sspr-latest'; $repo = $env:GITHUB_REPOSITORY
+          $ver = (& dist\app\FispaSSPR.exe version | Out-String).Trim()
+          $notes = "Installer FispaSSPR in un solo file, con l'applicazione incorporata ($ver, commit $($env:GITHUB_SHA.Substring(0, 7))).`n`nScaricare **Install-FispaSSPR.ps1**, copiarlo su un server membro del dominio (Windows Server 2016+, non un DC) e lanciarlo come amministratore:`n`n``````powershell`npowershell -ExecutionPolicy Bypass -File .\Install-FispaSSPR.ps1`n``````"
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) { gh release delete $tag --repo $repo --cleanup-tag --yes; if ($LASTEXITCODE -ne 0) { exit 1 } }
+          gh release create $tag dist-single/Install-FispaSSPR.ps1 --repo $repo --target $env:GITHUB_SHA --prerelease --title 'FispaSSPR - ultima build' --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit 1 }
